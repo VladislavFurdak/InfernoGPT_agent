@@ -1,0 +1,6 @@
+FROM qwen2.5:7b
+PARAMETER num_gpu 0
+
+# Context window for CPU critic model
+PARAMETER num_ctx 8192
+PARAMETER num_predict 4096

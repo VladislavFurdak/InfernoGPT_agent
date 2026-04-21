@@ -1,0 +1,86 @@
+name: Deploy to Production
+
+on:
+  push:
+    branches: [master]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1
+        env:
+          RC_LLM_PROVIDER: ${{ secrets.RC_LLM_PROVIDER }}
+          RC_OPENAI_API_KEY: ${{ secrets.RC_OPENAI_API_KEY }}
+          BOOTSTRAP_SSH_KEY: ${{ secrets.BOOTSTRAP_SSH_KEY }}
+        with:
+          host: ${{ secrets.PROD_HOST }}
+          username: ${{ secrets.PROD_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          envs: RC_LLM_PROVIDER,RC_OPENAI_API_KEY,BOOTSTRAP_SSH_KEY
+          script: |
+            set -euo pipefail
+
+            APP_DIR="/home/researchcore/app"
+            ENV_FILE="$APP_DIR/.env"
+            export RC_LLM_PROVIDER="${RC_LLM_PROVIDER:-openai}"
+            export RC_OPENAI_API_KEY="${RC_OPENAI_API_KEY:-}"
+
+            echo "=== Ensuring bootstrap SSH public key is authorized ==="
+            if [[ -n "${BOOTSTRAP_SSH_KEY:-}" ]]; then
+              mkdir -p /root/.ssh && chmod 700 /root/.ssh
+              touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys
+              grep -qF "$BOOTSTRAP_SSH_KEY" /root/.ssh/authorized_keys || echo "$BOOTSTRAP_SSH_KEY" >> /root/.ssh/authorized_keys
+            else
+              echo "BOOTSTRAP_SSH_KEY not set — skipping authorized_keys upsert."
+            fi
+
+            echo "=== Syncing managed env vars from GitHub Secrets ==="
+            if [[ ! -f "$ENV_FILE" ]]; then
+              echo "FATAL: $ENV_FILE is missing — refusing to create from scratch."
+              exit 1
+            fi
+            if [[ -z "$RC_OPENAI_API_KEY" ]]; then
+              echo "FATAL: RC_OPENAI_API_KEY secret is empty — aborting."
+              exit 1
+            fi
+            upsert_env() {
+              local key=$1
+              local val=$2
+              local tmp
+              tmp=$(mktemp)
+              grep -v "^${key}=" "$ENV_FILE" > "$tmp" || true
+              printf '%s=%s\n' "$key" "$val" >> "$tmp"
+              mv "$tmp" "$ENV_FILE"
+            }
+            upsert_env RC_LLM_PROVIDER "$RC_LLM_PROVIDER"
+            upsert_env RC_OPENAI_API_KEY "$RC_OPENAI_API_KEY"
+            chown researchcore:researchcore "$ENV_FILE"
+            chmod 600 "$ENV_FILE"
+            echo "env synced: RC_LLM_PROVIDER=$RC_LLM_PROVIDER, RC_OPENAI_API_KEY=***${RC_OPENAI_API_KEY: -4}"
+
+            echo "=== Pulling latest code ==="
+            su - researchcore -c "cd $APP_DIR && git pull origin master"
+
+            echo "=== Installing dependencies ==="
+            su - researchcore -c "cd $APP_DIR && .venv/bin/pip install -e . -q"
+
+            echo "=== Running migrations ==="
+            su - researchcore -c "cd $APP_DIR && .venv/bin/python -m alembic upgrade head"
+
+            echo "=== Rebuilding sandbox image ==="
+            cd $APP_DIR
+            docker build -t researchcore-sandbox:latest -f Dockerfile.sandbox . -q
+
+            echo "=== Restarting service ==="
+            systemctl restart researchcore
+
+            echo "=== Verifying ==="
+            sleep 3
+            if [[ "$RC_LLM_PROVIDER" == "ollama" ]]; then
+              ss -tlnp | grep -q 11435 && echo "gpu-tunnel [OK]" || echo "gpu-tunnel [FAIL]"
+            else
+              echo "gpu-tunnel: N/A (provider=$RC_LLM_PROVIDER)"
+            fi
+            curl -sf http://localhost:8080/health && echo "health [OK]" || echo "health [FAIL]"

@@ -1,0 +1,10 @@
+# Base model: path to a GGUF on disk (absolute or relative to the dir from
+# which you run `ollama create`) OR an Ollama registry reference such as
+# `qwen2.5:7b`. Drop your GGUF at ./models/ or edit the path below.
+FROM ./models/Qwen2.5-7B-Instruct-Uncensored.Q5_K_M.gguf
+
+# Context window — Q5_K_M uses ~5.5GB, 12K context is safe for 8GB VRAM
+PARAMETER num_ctx 12288
+
+# Allow long generation (especially for FINALIZE phase)
+PARAMETER num_predict 8192

@@ -1,0 +1,8 @@
+services:
+  # Sandbox template — not started by default.
+  # Containers are created per-task via Docker SDK.
+  sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile.sandbox
+    profiles: ["sandbox-template"]
